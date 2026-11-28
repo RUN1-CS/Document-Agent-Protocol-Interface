@@ -1,0 +1,40 @@
+name: DAPI Review Checklist
+
+on:
+  workflow_run:
+    workflows:
+      - DAPI CI Entry
+    types:
+      - completed
+
+permissions: {}
+
+concurrency:
+  group: checklist-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+jobs:
+  generate:
+    name: Generate reviewer checklist
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion != 'cancelled'
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out trusted default-branch scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: ./.github/actions/setup-environment
+        with:
+          project-directory: .
+      - name: Generate and publish the reviewer checklist
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node --experimental-strip-types .github/scripts/generate-checklist.ts

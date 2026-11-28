@@ -1,0 +1,166 @@
+name: DAPI CI
+
+on:
+  workflow_call:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  code-quality:
+    uses: ./.github/workflows/code-quality.yml
+    permissions:
+      contents: read
+
+  security:
+    uses: ./.github/workflows/security.yml
+    permissions:
+      contents: read
+
+  application:
+    name: Build and Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-environment
+        with:
+          project-directory: .
+          install-dependencies: true
+      - name: Build
+        run: npm run build
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Test
+        run: npm test
+
+  database:
+    name: Database Migrations
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.0-pg17
+        env:
+          POSTGRES_DB: docintel
+          POSTGRES_USER: docintel
+          POSTGRES_PASSWORD: ci-only-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U docintel -d docintel"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://docintel:ci-only-password@127.0.0.1:5432/docintel
+      EMBEDDING_DIM: "768"
+      MIGRATE_ON_START: "true"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js and install dependencies
+        uses: ./.github/actions/setup-environment
+        with:
+          project-directory: .
+          install-dependencies: true
+      - name: Build migration runner
+        run: npm run build
+      - name: Apply migrations
+        run: npm run migrate
+      - name: Reapply migrations
+        run: npm run migrate
+      - name: Verify pgvector and migrations
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { readdir } from "node:fs/promises";
+          import { Pool } from "pg";
+
+          const migrationFiles = (await readdir("migrations"))
+            .filter((file) => file.endsWith(".sql"))
+            .sort();
+          assert(migrationFiles.length > 0, "No SQL migrations found");
+
+          const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+          try {
+            const vector = await pool.query(
+              "SELECT 1 FROM pg_extension WHERE extname = 'vector'",
+            );
+            assert.equal(vector.rowCount, 1, "pgvector extension is missing");
+
+            const migrationTable = await pool.query(
+              "SELECT to_regclass('public.schema_migrations') AS table_name",
+            );
+            assert(migrationTable.rows[0].table_name, "Migration table is missing");
+            console.log(`${migrationFiles.length} migration file(s) detected; pgvector available.`);
+          } finally {
+            await pool.end();
+          }
+          NODE
+
+  architecture:
+    name: Architecture Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: ./.github/actions/setup-environment
+        with:
+          project-directory: .
+      - name: Enforce source structure
+        run: node --experimental-strip-types .github/scripts/check-architecture.ts
+
+  ci-result:
+    name: CI Result
+    if: always()
+    timeout-minutes: 5
+    needs:
+      - code-quality
+      - security
+      - application
+      - database
+      - architecture
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require every verification job to pass
+        env:
+          CODE_QUALITY: ${{ needs.code-quality.result }}
+          SECURITY: ${{ needs.security.result }}
+          APPLICATION: ${{ needs.application.result }}
+          DATABASE: ${{ needs.database.result }}
+          ARCHITECTURE: ${{ needs.architecture.result }}
+        run: |
+          failed=0
+          check_result() {
+            if [[ "$2" != success ]]; then
+              echo "::error::$1 completed with status: $2"
+              failed=1
+            fi
+          }
+          check_result CODE_QUALITY "$CODE_QUALITY"
+          check_result SECURITY "$SECURITY"
+          check_result APPLICATION "$APPLICATION"
+          check_result DATABASE "$DATABASE"
+          check_result ARCHITECTURE "$ARCHITECTURE"
+          exit "$failed"
