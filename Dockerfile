@@ -1,5 +1,5 @@
 # ---- build ---------------------------------------------------------------------------------------
-FROM node:22-bookworm-slim AS build
+FROM node:26-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json* ./
 RUN if [ -f package-lock.json ]; then npm ci; else npm install; fi
@@ -8,7 +8,7 @@ COPY src ./src
 RUN npm run build && npm prune --omit=dev
 
 # ---- runtime: poppler (pdftotext/pdftoppm) + tesseract (OCR) ---------------------------------------
-FROM node:22-bookworm-slim AS runtime
+FROM node:26-bookworm-slim AS runtime
 # Extra OCR languages: add e.g. "tesseract-ocr-deu" here (or via the OCR_PACKAGES build arg), then set OCR_LANGUAGES=eng+deu
 ARG OCR_PACKAGES="tesseract-ocr-eng tesseract-ocr-ces"
 RUN apt-get update \
