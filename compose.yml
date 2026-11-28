@@ -1,0 +1,65 @@
+name: DAPI
+
+x-app: &app
+  build:
+    context: .
+    args:
+      OCR_PACKAGES: ${OCR_PACKAGES:-tesseract-ocr-eng tesseract-ocr-ces}
+  image: doc-intel:local
+  env_file: .env
+  environment:
+    DATABASE_URL: postgres://${POSTGRES_USER:-docintel}:${POSTGRES_PASSWORD:-docintel}@postgres:5432/${POSTGRES_DB:-docintel}
+    PORT: "3000"
+  # Allows containers to reach MariaDB or an embedding service on the Docker host.
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    - ${SOURCE_FILES_HOST_DIR:-./source-files}:/source-files:ro
+    - ./import:/import:ro
+  depends_on:
+    postgres:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.0-pg17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-docintel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-docintel}
+      POSTGRES_DB: ${POSTGRES_DB:-docintel}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    <<: *app
+    command: ["node", "dist/server.js"]
+    ports:
+      - "${API_PORT:-3000}:3000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  worker:
+    <<: *app
+    command: ["node", "dist/worker.js"]
+
+volumes:
+  pgdata:

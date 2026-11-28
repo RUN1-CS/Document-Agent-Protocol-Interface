@@ -1,0 +1,8 @@
+node_modules
+dist
+.env
+.git
+import
+source-files
+test
+README.md
